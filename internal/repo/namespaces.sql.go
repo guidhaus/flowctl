@@ -450,6 +450,7 @@ total AS (
 ),
 paged AS (
     SELECT id, uuid, name, created_at, updated_at FROM filtered
+    ORDER BY name
     LIMIT $2 OFFSET $3
 ),
 page_count AS (

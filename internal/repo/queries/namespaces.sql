@@ -24,6 +24,7 @@ total AS (
 ),
 paged AS (
     SELECT * FROM filtered
+    ORDER BY name
     LIMIT $2 OFFSET $3
 ),
 page_count AS (
