@@ -199,6 +199,7 @@ func initializeSharedComponents() *SharedComponents {
 		WithWorkerCount(appConfig.Scheduler.WorkerCount).
 		WithCronSyncInterval(appConfig.Scheduler.CronSyncInterval).
 		WithRetryOptions(scheduler.DefaultRetryOptions()).
+		WithExecutionRetention(appConfig.Scheduler.ExecutionRetentionTime, appConfig.Scheduler.ExecutionRetentionInterval, s.DeleteExpiredExecutionsTx).
 		Build()
 	if err != nil {
 		log.Fatal(err)
@@ -227,6 +228,7 @@ func initializeSharedComponents() *SharedComponents {
 		Logger:               logger.WithGroup("flow_handler"),
 		Metrics:              metricsManager,
 		FlowExecutionTimeout: appConfig.Scheduler.FlowExecutionTimeout,
+		MaxParallel:          appConfig.Scheduler.MaxParallel,
 		ExecutorKeys:         executorKeys,
 		APIBaseURL:           appConfig.App.RootURL,
 	})
@@ -279,13 +281,14 @@ func initializeSharedComponents() *SharedComponents {
 }
 
 func startServer(db *sqlx.DB, co *core.Core, metricsManager *metrics.Manager, logger *slog.Logger, executorSigningKey []byte) {
-	h, err := handlers.NewHandler(logger, db.DB, co, appConfig, executorSigningKey)
+	h, err := handlers.NewHandler(logger, db.DB, co, appConfig, executorSigningKey, version, commit, date)
 	if err != nil {
 		log.Fatal(err)
 	}
 
 	e := echo.New()
 	e.Use(middleware.Recover())
+	e.Use(h.RestrictBodyMediaType)
 	e.Use(middleware.CSRFWithConfig(middleware.CSRFConfig{
 		TokenLookup:    "header:X-CSRF-Token",
 		CookieName:     "_csrf",
@@ -305,6 +308,7 @@ func startServer(db *sqlx.DB, co *core.Core, metricsManager *metrics.Manager, lo
 	}
 
 	e.GET("/ping", h.HandlePing)
+	e.GET("/info", h.HandleGetInfo)
 	e.POST("/login", h.HandleLoginPage)
 	e.POST("/logout", h.HandleLogout)
 	e.GET("/sso-providers", h.HandleGetSSOProviders)
@@ -364,6 +368,7 @@ func startServer(db *sqlx.DB, co *core.Core, metricsManager *metrics.Manager, lo
 	namespaceGroup := api.Group("/:namespace", h.NamespaceMiddleware)
 	namespaceGroup.GET("/flows", h.HandleFlowsPagination, h.AuthorizeNamespaceAction(models.ResourceNamespace, models.RBACActionView))
 	namespaceGroup.POST("/flows", h.HandleCreateFlow, h.AuthorizeNamespaceAction(models.ResourceFlow, models.RBACActionCreate))
+	namespaceGroup.POST("/flows/import", h.HandleImportFlow, h.AuthorizeNamespaceAction(models.ResourceFlow, models.RBACActionCreate))
 
 	namespaceGroup.GET("/flows/groups/me", h.HandleListMyFlowGroups, h.AuthorizeNamespaceAction(models.ResourceNamespace, models.RBACActionView))
 	namespaceGroup.GET("/flows/groups/:group", h.HandleGetFlowGroup, h.AuthorizeNamespaceAction(models.ResourceFlow, models.RBACActionView))
@@ -375,14 +380,16 @@ func startServer(db *sqlx.DB, co *core.Core, metricsManager *metrics.Manager, lo
 	namespaceGroup.GET("/flows/:flowID", h.HandleGetFlow, h.AuthorizeNamespaceAction(models.ResourceFlow, models.RBACActionView))
 	namespaceGroup.PUT("/flows/:flowID", h.HandleUpdateFlow, h.AuthorizeNamespaceAction(models.ResourceFlow, models.RBACActionUpdate))
 	namespaceGroup.DELETE("/flows/:flowID", h.HandleDeleteFlow, h.AuthorizeNamespaceAction(models.ResourceFlow, models.RBACActionDelete))
+	namespaceGroup.GET("/flows/:flowID/export", h.HandleExportFlow, h.AuthorizeNamespaceAction(models.ResourceFlow, models.RBACActionExport))
 
 	namespaceGroup.GET("/flows/executions/:execID", h.HandleGetExecutionSummary, h.AuthorizeNamespaceAction(models.ResourceExecution, models.RBACActionView))
 	namespaceGroup.POST("/flows/executions/:execID/cancel", h.HandleCancelExecution, h.AuthorizeNamespaceAction(models.ResourceExecution, models.RBACActionUpdate))
-	namespaceGroup.POST("/flows/executions/:execID/retry", h.HandleRetryExecution, h.AuthorizeNamespaceAction(models.ResourceExecution, models.RBACActionUpdate))
+	namespaceGroup.POST("/flows/executions/:execID/retry", h.HandleRetryExecution, h.AuthorizeNamespaceAction(models.ResourceExecution, models.RBACActionUpdate), h.AuthorizeExecutionFlowExecute())
 	namespaceGroup.GET("/flows/:flowID/executions", h.HandleExecutionsPagination, h.AuthorizeNamespaceAction(models.ResourceExecution, models.RBACActionView))
 	namespaceGroup.GET("/flows/executions", h.HandleAllExecutionsPagination, h.AuthorizeNamespaceAction(models.ResourceNamespace, models.RBACActionView))
 
 	namespaceGroup.GET("/flows/:flowID/inputs", h.HandleGetFlowInputs, h.AuthorizeNamespaceAction(models.ResourceFlow, models.RBACActionView))
+	namespaceGroup.GET("/flows/:flowID/nodes", h.HandleListNodesForFlow, h.AuthorizeNamespaceAction(models.ResourceFlow, models.RBACActionExecute))
 	namespaceGroup.GET("/flows/:flowID/meta", h.HandleGetFlowMeta, h.AuthorizeNamespaceAction(models.ResourceFlow, models.RBACActionView))
 	namespaceGroup.GET("/flows/:flowID/config", h.HandleGetFlowConfig, h.AuthorizeNamespaceAction(models.ResourceFlow, models.RBACActionViewConfig))
 
@@ -399,7 +406,7 @@ func startServer(db *sqlx.DB, co *core.Core, metricsManager *metrics.Manager, lo
 	namespaceGroup.DELETE("/flows/:flowID/schedules/:schedule_id", h.HandleDeleteSchedule, h.AuthorizeNamespaceAction(models.ResourceFlow, models.RBACActionExecute))
 
 	namespaceGroup.POST("/trigger/:flow", h.HandleFlowTrigger, h.AuthorizeNamespaceAction(models.ResourceFlow, models.RBACActionExecute))
-	namespaceGroup.GET("/logs/:logID", h.HandleLogStreaming, h.AuthorizeNamespaceAction(models.ResourceExecution, models.RBACActionView))
+	namespaceGroup.GET("/logs/:logID/stream", h.HandleLogStream, h.AuthorizeNamespaceAction(models.ResourceExecution, models.RBACActionView))
 	namespaceGroup.GET("/logs/:logID/download", h.HandleLogDownload, h.AuthorizeNamespaceAction(models.ResourceExecution, models.RBACActionView))
 
 	namespaceGroup.GET("/nodes", h.HandleListNodes, h.AuthorizeNamespaceAction(models.ResourceNode, models.RBACActionView))
@@ -437,6 +444,11 @@ func startServer(db *sqlx.DB, co *core.Core, metricsManager *metrics.Manager, lo
 	buildFS, err := fs.Sub(StaticFiles, "site/build")
 	if err != nil {
 		log.Fatal(err)
+	}
+
+	// Serve custom branding assets from local directory
+	if appConfig.App.Branding.BrandingDir != "" {
+		e.GET("/branding/:file", h.HandleGetBrandingAsset)
 	}
 
 	// Serve static assets from embedded FS

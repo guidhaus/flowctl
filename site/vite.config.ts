@@ -10,16 +10,13 @@ export default defineConfig({
     cssCodeSplit: true,
     minify: true,
   },
-  optimizeDeps: {
-    force: false,
-    include: ['@tabler/icons-svelte']
-  },
   server: {
     proxy: {
       "/api": {
         target: `http://${backendHost}`,
         changeOrigin: true,
         secure: false,
+        ws: true,
       },
       "/sso-providers": {
         target: `http://${backendHost}`,

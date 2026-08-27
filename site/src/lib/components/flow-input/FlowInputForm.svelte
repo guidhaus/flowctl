@@ -5,7 +5,10 @@
   import { handleInlineError, showSuccess } from '$lib/utils/errorHandling';
   import { getTimezones } from '$lib/utils/timezone';
   import { DateTime } from 'luxon';
-  import { IconClock, IconPlayerPlay } from '@tabler/icons-svelte';
+  import IconClock from '@tabler/icons-svelte/icons/clock';
+  import IconPlayerPlay from '@tabler/icons-svelte/icons/player-play';
+  import { get } from 'svelte/store';
+  import { appInfo } from '$lib/stores/auth';
   import FlowInputFields from '$lib/components/shared/FlowInputFields.svelte';
 
   let {
@@ -28,18 +31,54 @@
   let errors = $state<Record<string, string>>({});
   let scheduleEnabled = $state(false);
   let scheduledAt = $state('');
-  let scheduledTimezone = $state(Intl.DateTimeFormat().resolvedOptions().timeZone);
+  let scheduledTimezone = $state(get(appInfo)?.default_timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone);
 
   const timezones = getTimezones();
 
-  const mergedInputs = $derived(
-    inputs.map(input => {
-      if (executionInput && executionInput[input.name] !== undefined) {
-        return { ...input, default: String(executionInput[input.name]) };
+  const hasInputValue = (name: string) =>
+    executionInput !== null && Object.prototype.hasOwnProperty.call(executionInput, name);
+
+  const formatInputValue = (input: FlowInput, value: any) => {
+    if (value === null || value === undefined) return input.type === 'node' ? [] : '';
+
+    if (input.type === 'checkbox') {
+      if (typeof value === 'boolean') return value;
+      if (typeof value === 'string') return value.toLowerCase() === 'true';
+      return Boolean(value);
+    }
+
+    if (input.type === 'datetime') {
+      return String(value).replace(/(:\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/, '');
+    }
+
+    if (input.type === 'node') {
+      if (Array.isArray(value)) return value;
+      return typeof value === 'string' && value ? [value] : [];
+    }
+
+    return String(value);
+  };
+
+  const buildInitialValues = () => {
+    const values: Record<string, any> = {};
+
+    for (const input of inputs) {
+      if (input.default !== undefined) {
+        values[input.name] = formatInputValue(input, input.default);
       }
-      return input;
-    })
-  );
+      if (hasInputValue(input.name)) {
+        values[input.name] = formatInputValue(input, executionInput?.[input.name]);
+      }
+    }
+
+    return values;
+  };
+
+  let initialValues = $state<Record<string, any>>(buildInitialValues());
+
+  $effect(() => {
+    initialValues = buildInitialValues();
+  });
 
   const toRFC3339 = (localDateTime: string, timezone: string): string => {
     return DateTime.fromISO(localDateTime, { zone: timezone }).toISO() ?? localDateTime;
@@ -121,7 +160,7 @@
       </div>
     {/if}
 
-    <FlowInputFields inputs={mergedInputs} {errors} useFormData={true} />
+    <FlowInputFields inputs={inputs} bind:values={initialValues} {errors} useFormData={true} {namespace} {flowId} />
 
     <!-- Schedule option -->
     <div class="schedule-section">

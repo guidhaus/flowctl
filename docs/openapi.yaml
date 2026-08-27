@@ -24,6 +24,9 @@ info:
     - Timestamps are RFC 3339 (`2025-06-04T10:00:00Z`).
     - Errors use a uniform JSON envelope (see `Error` schema).
     - Pagination endpoints return `page_count` and `total_count` next to the page slice.
+    - Request bodies must be `application/json`, except for flow triggers and flow import
+      which take `multipart/form-data` or `application/x-www-form-urlencoded`. Any other
+      content type is rejected with `415`, on every endpoint and every method.
 
 servers:
   - url: https://flowctl.example.com
@@ -86,6 +89,19 @@ paths:
             text/plain:
               schema:
                 type: string
+
+  /info:
+    get:
+      operationId: GetInfo
+      tags: [Meta]
+      summary: Get application build and runtime information
+      security: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppInfoResponse" }
 
   /login:
     post:
@@ -619,6 +635,31 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/FlowInputsResp" }
 
+  /api/v1/{namespace}/flows/{flowID}/nodes:
+    parameters:
+      - $ref: "#/components/parameters/NamespacePath"
+      - { name: flowID, in: path, required: true, schema: { type: string } }
+    get:
+      operationId: ListNodesForFlow
+      tags: [Nodes]
+      summary: List nodes available when executing a flow
+      parameters:
+        - $ref: "#/components/parameters/Filter"
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/CountPerPage"
+        - name: tags
+          in: query
+          required: false
+          style: form
+          explode: true
+          schema: { type: array, items: { type: string } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NodesPaginateResponse" }
+
   /api/v1/{namespace}/flows/{flowID}/config:
     parameters:
       - $ref: "#/components/parameters/NamespacePath"
@@ -729,6 +770,9 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/FlowCancellationResp" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
 
   /api/v1/{namespace}/flows/executions/{execID}/retry:
     parameters:
@@ -738,12 +782,14 @@ paths:
       operationId: RetryExecution
       tags: [Flows]
       summary: Retry an execution (re-queue with the same inputs)
+      description: >
+        Requires execute access to the execution's own flow, which for prefixed flows means an
+        explicit prefix grant. Namespace-wide execution update permission alone is not sufficient.
       responses:
-        "200":
+        "201":
           description: Queued
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/FlowTriggerResp" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
 
   /api/v1/{namespace}/flows/{flowID}/executions:
     parameters:
@@ -1061,16 +1107,24 @@ paths:
       operationId: GetSchedule
       tags: [Schedules]
       summary: Get a schedule
+      description: >
+        The schedule must belong to the flow named in the path; a schedule_id belonging to a
+        different flow is reported as not found.
       responses:
         "200":
           description: OK
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ScheduleResp" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
     put:
       operationId: UpdateSchedule
       tags: [Schedules]
       summary: Update a schedule
+      description: >
+        The schedule must belong to the flow named in the path. Only the schedule's creator, a
+        namespace admin, or a superuser may update it; other callers get 404.
       requestBody:
         required: true
         content:
@@ -1082,12 +1136,19 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ScheduleResp" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
     delete:
       operationId: DeleteSchedule
       tags: [Schedules]
       summary: Delete a schedule
+      description: >
+        The schedule must belong to the flow named in the path. Only the schedule's creator, a
+        namespace admin, or a superuser may delete it; other callers get 404.
       responses:
         "200": { description: Deleted }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
 
   # ---------------- Nodes ----------------
   /api/v1/{namespace}/nodes:
@@ -1553,6 +1614,11 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
+    Conflict:
+      description: Resource is not in a state that permits the requested action
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
 
   schemas:
     Error:
@@ -1626,7 +1692,7 @@ components:
       properties:
         id: { type: string, format: uuid }
         username: { type: string }
-        name: { type: string }
+        name: { type: string, maxLength: 150 }
         role: { type: string }
         groups:
           type: array
@@ -1746,6 +1812,7 @@ components:
     Schedule:
       type: object
       properties:
+        name: { type: string, maxLength: 150 }
         cron: { type: string }
         timezone: { type: string }
     Notify:
@@ -1782,6 +1849,7 @@ components:
         name: { type: string }
         executor: { type: string }
         approval: { type: boolean }
+        allow_node_override: { type: boolean }
         on:
           type: array
           items: { type: string }
@@ -1835,6 +1903,14 @@ components:
           type: array
           items: { $ref: "#/components/schemas/Schedule" }
         step_count: { type: integer }
+        next_run:
+          type: string
+          format: date-time
+          description: Earliest upcoming run across all active schedules of the flow. Absent when the flow has no active schedule.
+        next_run_name:
+          type: string
+          maxLength: 150
+          description: Name of the schedule that produces next_run. Absent when the schedule is unnamed.
     FlowListResponse:
       type: object
       properties:
@@ -1885,6 +1961,7 @@ components:
           type: object
           additionalProperties: true
         approval: { type: boolean }
+        allow_node_override: { type: boolean }
         variables:
           type: array
           items:
@@ -2051,6 +2128,7 @@ components:
       type: object
       required: [cron, timezone, inputs]
       properties:
+        name: { type: string, maxLength: 150 }
         cron: { type: string, description: Standard cron expression. }
         timezone: { type: string, description: IANA timezone name. }
         inputs:
@@ -2060,6 +2138,10 @@ components:
       type: object
       required: [cron, timezone, inputs]
       properties:
+        name:
+          type: string
+          maxLength: 150
+          description: Omit to keep the current name; send an empty string to clear it.
         cron: { type: string }
         timezone: { type: string }
         inputs:
@@ -2072,6 +2154,7 @@ components:
         uuid: { type: string, format: uuid }
         flow_slug: { type: string }
         flow_name: { type: string }
+        name: { type: string, maxLength: 150 }
         cron: { type: string }
         timezone: { type: string }
         inputs:
@@ -2203,6 +2286,13 @@ components:
         total_count: { type: integer, format: int64 }
 
     # Meta
+    AppInfoResponse:
+      type: object
+      properties:
+        version: { type: string }
+        commit: { type: string }
+        build_date: { type: string }
+        default_timezone: { type: string }
     ExecutorInfo:
       type: object
       properties:

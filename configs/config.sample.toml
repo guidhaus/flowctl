@@ -24,6 +24,9 @@ root_url = "http://localhost:7000"
 # (required) Maximum file upload size in bytes (default: 104857600 = 100MB)
 max_file_upload_size = 104857600
 
+# (optional) Maximum size of a flow definition uploaded via flow import, in bytes
+max_flow_import_size = 262144
+
 # (optional) Directory to load external executor plugins from
 # plugin_dir = ""
 
@@ -102,6 +105,15 @@ cron_sync_interval = "5m0s"
 workers = 20
 # (required) Timeout for flow execution. A running flow will be terminated after this duration. Default - 1 hour
 flow_execution_timeout = "1h"
+# (optional) Maximum number of actions a flow in dag execution mode runs concurrently.
+# Applies to every flow on this instance. 0 or unset defaults to the number of CPU cores
+max_parallel = 0
+# (required) Default IANA timezone used as the UI pre-fill whenever a schedule timezone isn't set
+default_timezone = "UTC"
+# Terminal executions older than this are removed with their event history and approvals.
+# Configure logger.retention_time separately to remove their log files.
+execution_retention_time = "0s"
+execution_retention_interval = "1h"
 
 [db]
 # (required) Database name

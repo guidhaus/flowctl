@@ -56,7 +56,8 @@ import type {
   ScheduleUpdateReq,
   SchedulesPaginateResponse,
   ApiToken,
-  ApiTokenCreated
+  ApiTokenCreated,
+  AppInfoResponse
 } from './types.js';
 
 export class ApiError extends Error {
@@ -118,13 +119,13 @@ async function baseFetch<T>(url: string, options: RequestInit = {}): Promise<T> 
 
 function buildQueryString(params: Record<string, any>): string {
   const searchParams = new URLSearchParams();
-  
+
   Object.entries(params).forEach(([key, value]) => {
     if (value !== undefined && value !== null && value !== '') {
       searchParams.append(key, String(value));
     }
   });
-  
+
   const queryString = searchParams.toString();
   return queryString ? `?${queryString}` : '';
 }
@@ -142,6 +143,10 @@ export const apiClient = {
         method: 'POST',
       }),
     getSSOProviders: () => baseFetch<SSOProvider[]>('/sso-providers'),
+  },
+
+  info: {
+    get: () => baseFetch<AppInfoResponse>('/info'),
   },
 
   // Users
@@ -279,6 +284,17 @@ export const apiClient = {
         method: 'POST',
         body: JSON.stringify(flowData),
       }),
+    import: (namespace: string, file: File) => {
+      const form = new FormData();
+      form.append('file', file);
+      return baseFetch<FlowCreateResp>(`/api/v1/${encodeURIComponent(namespace)}/flows/import`, {
+        method: 'POST',
+        body: form,
+        headers: { 'X-CSRF-Token': getCsrfToken() },
+      });
+    },
+    export: (namespace: string, flowId: string) =>
+      baseFetch<string>(`/api/v1/${encodeURIComponent(namespace)}/flows/${flowId}/export`),
     getConfig: (namespace: string, flowId: string) =>
       baseFetch<FlowCreateReq>(`/api/v1/${encodeURIComponent(namespace)}/flows/${flowId}/config`),
     update: (namespace: string, flowId: string, flowData: FlowUpdateReq) =>
@@ -299,7 +315,7 @@ export const apiClient = {
       Object.entries(inputs).forEach(([key, value]) => {
         formData.append(key, String(value));
       });
-      
+
       return baseFetch<FlowTriggerResp>(`/api/v1/${encodeURIComponent(namespace)}/trigger/${flowId}`, {
         method: 'POST',
         body: formData,
@@ -357,6 +373,8 @@ export const apiClient = {
   nodes: {
     list: (namespace: string, params: NodePaginateRequest = {}) =>
       baseFetch<NodesPaginateResponse>(`/api/v1/${encodeURIComponent(namespace)}/nodes${buildQueryString(params)}`),
+    listForFlow: (namespace: string, flowId: string, params: NodePaginateRequest = {}) =>
+      baseFetch<NodesPaginateResponse>(`/api/v1/${encodeURIComponent(namespace)}/flows/${encodeURIComponent(flowId)}/nodes${buildQueryString(params)}`),
     getStats: (namespace: string) =>
       baseFetch<NodeStatsResp>(`/api/v1/${encodeURIComponent(namespace)}/nodes/stats`),
     getById: (namespace: string, id: string) =>
@@ -468,9 +486,10 @@ export const apiClient = {
       baseFetch<{message: string; execID: string}>(`/api/v1/${encodeURIComponent(namespace)}/flows/executions/${execId}/cancel`, {
         method: 'POST',
       }),
-    retry: (namespace: string, execId: string) =>
+    retry: (namespace: string, execId: string, fromAction?: string) =>
       baseFetch<void>(`/api/v1/${encodeURIComponent(namespace)}/flows/executions/${execId}/retry`, {
         method: 'POST',
+        ...(fromAction ? { body: JSON.stringify({ from_action: fromAction }) } : {}),
       }),
   },
 

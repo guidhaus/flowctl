@@ -6,6 +6,7 @@ import (
 	"log"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -39,6 +40,11 @@ type Handler struct {
 	logger             *slog.Logger
 	config             config.Config
 	executorSigningKey []byte
+	version            string
+	commit             string
+	buildDate          string
+	hasThemeCSS        bool
+	brandingRoot       *os.Root
 }
 
 func getCookie(name string, r interface{}) (*http.Cookie, error) {
@@ -52,7 +58,7 @@ func setCookie(cookie *http.Cookie, w interface{}) error {
 	return nil
 }
 
-func NewHandler(logger *slog.Logger, db *sql.DB, co *core.Core, cfg config.Config, executorSigningKey []byte) (*Handler, error) {
+func NewHandler(logger *slog.Logger, db *sql.DB, co *core.Core, cfg config.Config, executorSigningKey []byte, version, commit, buildDate string) (*Handler, error) {
 	validate := validator.New()
 	validate.RegisterValidation("alphanum_underscore", models.AlphanumericUnderscore)
 	validate.RegisterValidation("alphanum_whitespace", models.AlphanumericSpace)
@@ -88,7 +94,32 @@ func NewHandler(logger *slog.Logger, db *sql.DB, co *core.Core, cfg config.Confi
 		}
 	}()
 
-	h := &Handler{co: co, validate: validate, logger: logger, sessMgr: sessMgr, config: cfg, authconfig: make(map[string]OIDCAuthConfig), executorSigningKey: executorSigningKey}
+	brandingRoot, err := openBrandingRoot(cfg.App.Branding.BrandingDir)
+	if err != nil {
+		return nil, fmt.Errorf("could not open branding directory: %w", err)
+	}
+
+	hasThemeCSS := false
+	if brandingRoot != nil {
+		if _, err := brandingRoot.Stat("theme.css"); err == nil {
+			hasThemeCSS = true
+		}
+	}
+
+	h := &Handler{
+		co:                 co,
+		validate:           validate,
+		sessMgr:            sessMgr,
+		authconfig:         make(map[string]OIDCAuthConfig),
+		logger:             logger,
+		config:             cfg,
+		executorSigningKey: executorSigningKey,
+		version:            version,
+		commit:             commit,
+		buildDate:          buildDate,
+		hasThemeCSS:        hasThemeCSS,
+		brandingRoot:       brandingRoot,
+	}
 	if err := h.initOIDC(); err != nil {
 		return nil, fmt.Errorf("error initializing oidc config: %w", err)
 	}
@@ -97,6 +128,28 @@ func NewHandler(logger *slog.Logger, db *sql.DB, co *core.Core, cfg config.Confi
 
 func (h *Handler) HandlePing(c echo.Context) error {
 	return c.NoContent(http.StatusOK)
+}
+
+func (h *Handler) HandleGetInfo(c echo.Context) error {
+	var branding *BrandingInfo
+	bc := h.config.App.Branding
+	if bc.AppName != "" || bc.LogoURL != "" || bc.LogoLightURL != "" || bc.FaviconURL != "" || bc.BrandingDir != "" {
+		branding = &BrandingInfo{
+			AppName:      bc.AppName,
+			LogoURL:      bc.LogoURL,
+			LogoLightURL: bc.LogoLightURL,
+			IconURL:      bc.IconURL,
+			FaviconURL:   bc.FaviconURL,
+			HasThemeCSS:  h.hasThemeCSS,
+		}
+	}
+	return c.JSON(http.StatusOK, AppInfoResponse{
+		Version:         h.version,
+		Commit:          h.commit,
+		BuildDate:       h.buildDate,
+		DefaultTimezone: h.config.Scheduler.DefaultTimezone,
+		Branding:        branding,
+	})
 }
 
 func formatValidationErrors(err error) string {
